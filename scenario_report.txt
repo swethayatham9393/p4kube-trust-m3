@@ -1,0 +1,33 @@
+==============================================================================
+PER-SCENARIO DETECTION  —  P4Kube trust study (M3)
+==============================================================================
+Task: flag the adversary node vs the honest-node pool (1339 honest rows).
+Model: decision tree (depth 4), GroupKFold by run (test runs unseen).
+
+attack          rows  runs |        DATA-PLANE ONLY |        + REPORTED LOAD
+               (pos)       |   prec    rec     F1 |   prec    rec     F1
+------------------------------------------------------------------------------
+under-report      81    56 |   0.09   0.77   0.16 |   0.63   0.88   0.73
+over-report        3    56 |   0.09   0.33   0.14 |   1.00   1.00   1.00
+memory lie         3    56 |   0.10   0.33   0.15 |   1.00   1.00   1.00
+forged pkt         6    56 |   0.00   0.00   0.00 |   0.02   0.33   0.04
+collusion        118    56 |   0.10   0.58   0.17 |   0.39   0.61   0.48
+
+Attack signature (what the adversary looks like on the wire):
+attack           share  lat(ms)  success   served
+--------------------------------------------------
+under-report      0.96     1.56     1.00      283
+over-report       0.00     1.50     1.00        0
+memory lie        0.00     1.63     1.00        0
+forged pkt        1.64     1.52     1.00      381
+collusion         0.98     1.69     1.00      267
+
+Defense signal  —  reported minus true load, for the adversary:
+(the cross-check flags a large gap; forge goes around the report, so gap~0)
+attack           CPU gap   MEM gap
+------------------------------------
+under-report       -45.0       0.0
+over-report         99.0       0.0
+memory lie           0.0      79.0
+forged pkt           0.0       0.0
+collusion          -16.7       0.0
