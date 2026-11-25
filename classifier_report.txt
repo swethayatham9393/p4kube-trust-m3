@@ -1,0 +1,15 @@
+Classifier: predict truly_overloaded (real CPU > 90%) from observable signals
+Dataset: 1550 node-rows over 56 runs; positives (truly overloaded) = 42 (2.7%)
+Evaluation: 5-fold GroupKFold by run (test runs unseen), decision tree (depth 4)
+
+  data-plane only   accuracy=0.663  precision=0.035  recall=0.429  F1=0.064
+  + reported load   accuracy=0.955  precision=0.337  recall=0.690  F1=0.453
+
+Feature importances (depth-4 tree, all features):
+  reported_cpu       0.792
+  conn_share         0.081
+  requests_served    0.064
+  resp_latency_ms    0.063
+  resp_success       0.000
+  n_requests         0.000
+  reported_mem       0.000
