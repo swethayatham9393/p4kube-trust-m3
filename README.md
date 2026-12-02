@@ -10,6 +10,34 @@ a Computer Networks course project by **Swetha Yerramasu**.
 
 ---
 
+## Latest: clean-room system (December 2026) — see `cleanroom/`
+
+The M3 study above injected the lies inside P4Kube's Go plugin. The follow-up in
+`cleanroom/` rebuilds the whole loop from scratch: our own Python controller
+replaces the plugin and drives the switch directly (read true load → inject the
+lie → defend → decide → push), on a CPU-bound backend, with five defenses
+(CrossCheck, Watchdog, Reputation, CounterCheck, ControlAuth) and two new runs on
+the live slice:
+
+- **Run A — defenses (39 runs, 3 repeats):** every attack lands with defenses off
+  (15/15); the full defense recovers in 15/15; the Watchdog alone, trusting no
+  report, removes every overloaded liar (6/6).
+- **Run B — ML detection (78 runs, 780 rows, random liars):** observed behaviour
+  alone reaches F1 0.95, the node's own reports alone F1 0.89, both together F1 0.99.
+
+Why observed-only detection now works when the M3 result above (F1 0.06) said it
+couldn't: the M3 runs used a light nginx backend that stayed fast even at 100 % CPU,
+and two measurement issues found during the clean-room bring-up hid the overload —
+probing a node through its NodePort is answered by pods on other nodes, and CPU
+stress started outside Kubernetes never slowed the service. Details in
+`cleanroom/docs/SETUP_NOTES.md`; overview in `cleanroom/README.md`.
+
+---
+
+# Milestone 3 study (earlier stage)
+
+The sections below describe the original M3 study, which injected the lies inside P4Kube's Go plugin on a light nginx backend. It is kept here as the first stage of the work.
+
 ## What this project is about
 
 P4Kube runs an in-network (P4/bmv2 switch) load balancer for Kubernetes. In its
@@ -83,7 +111,7 @@ docs/        M3_Results_*.pdf        the M3 results write-up
              M3_Dataset_Description_*.pdf
 ```
 
-## Headline result
+## M3 headline result (light nginx backend)
 
 All five attacks succeed on the live cluster. A truly-overloaded node that
 under-reports keeps its full share of traffic while the switch sees nothing wrong.
@@ -107,29 +135,7 @@ over-report and the memory lie but **zero** for the forged packet, whose report 
 honest. This is why the cross-check defends the four telemetry lies yet cannot see
 the forged packet, which instead needs the control channel authenticated.
 
-## Clean-room system (December 2026) — see `cleanroom/`
-
-The M3 study above injected the lies inside P4Kube's Go plugin. The follow-up in
-`cleanroom/` rebuilds the whole loop from scratch: our own Python controller
-replaces the plugin and drives the switch directly (read true load → inject the
-lie → defend → decide → push), on a CPU-bound backend, with five defenses
-(CrossCheck, Watchdog, Reputation, CounterCheck, ControlAuth) and two new runs on
-the live slice:
-
-- **Run A — defenses (39 runs, 3 repeats):** every attack lands with defenses off
-  (15/15); the full defense recovers in 15/15; the Watchdog alone, trusting no
-  report, removes every overloaded liar (6/6).
-- **Run B — ML detection (78 runs, 780 rows, random liars):** observed behaviour
-  alone reaches F1 0.95, the node's own reports alone F1 0.89, both together F1 0.99.
-
-Why observed-only detection now works when the M3 result above (F1 0.06) said it
-couldn't: the M3 runs used a light nginx backend that stayed fast even at 100 % CPU,
-and two measurement issues found during the clean-room bring-up hid the overload —
-probing a node through its NodePort is answered by pods on other nodes, and CPU
-stress started outside Kubernetes never slowed the service. Details in
-`cleanroom/docs/SETUP_NOTES.md`; overview in `cleanroom/README.md`.
-
-## How to run
+## How to run (M3 study)
 
 The experiments run on a FABRIC slice. The short version:
 
