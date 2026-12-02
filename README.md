@@ -2,7 +2,7 @@
 
 **Swetha Yerramasu**
 
-A from-scratch, load-aware controller for the P4Kube in-network load balancer (bmv2 P4 switch + Kubernetes on the FABRIC testbed), together with five attacks on its load telemetry and control channel, five defenses, and an ML detection study.
+A load-aware controller for the P4Kube in-network load balancer (bmv2 P4 switch + Kubernetes on the FABRIC testbed), together with five attacks on its load telemetry and control channel, five defenses, and an ML detection study.
 
 P4Kube left load-aware balancing as future work. This project implements it, shows that it introduces a trust problem (nodes can lie about their load), and defends against it.
 
