@@ -21,6 +21,7 @@ P4Kube left load-aware balancing as future work. This project implements it, sho
 | `detect.py`, `ml_detect.py` | Detection analysis; `ml_detect.py` trains four models and compares observed vs reported signals. |
 | `data/` | `cleanroom_runA.csv` (39 runs, 390 rows) and `cleanroom_mlset.csv` (78 runs, 780 rows). |
 | `results/` | Result tables and `ML_RESULTS.md`. |
+| `paper/` | The paper: `main.tex` (IEEE conference format), its three figures, and the compiled PDF. |
 | `docs/` | `SETUP_NOTES.md` (all setup findings), `DEFENSE_MAP.md`, `ARCHITECTURE_NOTES.md`. |
 
 ## Attacks and defenses
