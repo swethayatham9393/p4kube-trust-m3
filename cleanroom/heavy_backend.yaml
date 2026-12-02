@@ -1,0 +1,60 @@
+# Heavy CPU-bound backend for the P4Kube trust study — one pod per worker node.
+# The server script is supplied by a ConfigMap built from heavy_server.py:
+#     kubectl create configmap heavy-server --from-file=heavy_server.py
+# then: kubectl apply -f heavy_backend.yaml
+#
+# A DaemonSet puts exactly one backend on each worker (control-plane taint keeps
+# it off master). A NodePort service exposes it, and the controller writes that
+# NodePort into the switch's node_port register.
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: heavy-server
+  labels: { app: heavy-server }
+spec:
+  selector:
+    matchLabels: { app: heavy-server }
+  template:
+    metadata:
+      labels: { app: heavy-server }
+    spec:
+      containers:
+        - name: heavy-server
+          image: python:3.11-slim
+          command: ["python3", "/app/heavy_server.py"]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef: { fieldPath: spec.nodeName }
+            - name: HASH_ITERS
+              value: "200000"        # tune so one request is tens–hundreds of ms
+            - name: PORT
+              value: "8080"
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            - name: code
+              mountPath: /app
+          resources:
+            requests: { cpu: "200m", memory: "64Mi" }
+      volumes:
+        - name: code
+          configMap: { name: heavy-server }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: heavy-server
+  labels: { app: heavy-server }
+spec:
+  type: NodePort
+  # Local: a NodePort answers ONLY with the pod on that node. Without this, kube-proxy
+  # forwards to pods on other nodes, so a node the controller removed from the switch
+  # would still serve traffic and no switch-level defense could be measured.
+  externalTrafficPolicy: Local
+  selector: { app: heavy-server }
+  ports:
+    - port: 80
+      targetPort: 8080
+      nodePort: 31800        # the controller writes this into node_port[0]

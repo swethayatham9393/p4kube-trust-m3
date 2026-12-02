@@ -1,0 +1,14 @@
+attack,defense,runs,adversary_requests_served_mean,total_served_mean
+collude,full,3,0.0,1452.0
+collude,none,3,192.7,1375.0
+collude,watchdog,3,0.0,1444.3
+forge,full,3,148.7,1467.7
+forge,none,3,0.0,1439.7
+mem_lie,full,3,138.0,1455.7
+mem_lie,none,3,0.0,1448.7
+none,none,3,,1442.3
+over_report,full,3,145.7,1476.7
+over_report,none,3,0.0,1447.7
+under_report,full,3,0.0,1457.3
+under_report,none,3,90.7,1400.0
+under_report,watchdog,3,0.0,1444.7
