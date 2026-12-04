@@ -8,6 +8,7 @@
 \usepackage{xcolor}
 \usepackage{url}
 \usepackage{hyperref}
+\hypersetup{hidelinks}
 
 \begin{document}
 
@@ -24,125 +25,143 @@ San Antonio, Texas, USA}}
 
 \begin{abstract}
 P4Kube is an in-network load balancer for Kubernetes in which a programmable P4
-switch picks a back-end node for each new connection. Making it load-aware ---
-removing a node from rotation when it is overloaded --- means the switch must act
-on each node's reported load, which a faulty or malicious node can falsify. We
-build our own load-aware controller for P4Kube that drives the switch directly,
-and use it to study five attacks on a live ten-worker cluster on the FABRIC
+switch picks a back-end node for each new connection. In its load-aware mode ---
+removing a node from rotation when it is overloaded --- the switch acts on each
+node's reported load, which a faulty or malicious node can falsify. This
+report follows the project from the benchmarking tool built in Milestone~2,
+through the proposal, design and implementation, to testing on a live cluster.
+We build our own load-aware controller for P4Kube that drives the switch
+directly, and use it to study five attacks on a ten-worker cluster on the FABRIC
 testbed: under-reporting load, over-reporting it, lying about memory, collusion
-between nodes, and a forged control message. We defend with five mechanisms that
-each answer a different question --- what is the node's true load (CrossCheck),
-how does it actually behave (Watchdog), has it lied before (Reputation), is the
-traffic skewed (CounterCheck), and is the control message authentic
-(ControlAuth). Across 39 runs, every attack succeeds with defenses off and the
-combined defense recovers in all 15 defended runs; the Watchdog alone, which
-trusts no report at all, removes every overloaded liar. On a second dataset of
-78 runs (780 node-level rows) with randomly chosen liars, a classifier that sees
-only observed behaviour detects lying nodes with F1 $0.95$, against $0.89$ from
-the nodes' own reports and $0.99$ from both. We also report four measurement
-pitfalls that otherwise hide overload in a Kubernetes testbed.
+between nodes, and a forged control message. We defend with five layered
+mechanisms --- CrossCheck, Watchdog, Reputation, CounterCheck and ControlAuth ---
+that each answer a different question about a node. Across 39 runs, every attack
+succeeds with defenses off and the combined defense recovers in all 15 defended
+runs; the Watchdog alone, which trusts no report at all, removes every overloaded
+liar. On a second dataset of 78 runs (780 node-level rows) with randomly chosen
+liars, a classifier that sees only observed behaviour detects lying nodes with F1
+$0.95$, against $0.89$ from the nodes' own reports and $0.99$ from both. We
+compare the work with related load balancers and trust mechanisms, and report
+four measurement pitfalls that otherwise hide overload in a Kubernetes testbed.
 \end{abstract}
 
 \begin{IEEEkeywords}
 in-network computing, P4, load balancing, Kubernetes, trust, telemetry integrity
 \end{IEEEkeywords}
 
+% =====================================================================
 \section{Introduction}
 P4Kube~\cite{grigoryan2025p4kube} places a programmable P4 switch in front of a
-Kubernetes cluster and spreads incoming connections across worker nodes. A
-natural extension, which the P4Kube authors leave as future work, is to make the
-balancer \emph{load-aware}: stop sending new connections to a node whose CPU or
-memory is above a threshold, so it can recover.
+Kubernetes cluster and spreads incoming connections across worker nodes. In its
+\emph{load-aware} mode, a controller stops the switch from sending new
+connections to a node whose CPU or memory is above a threshold, so the node can
+recover.
 
 Load-awareness adds a dependency that plain hashing does not have: the switch
 now acts on a load value that comes from the nodes. If a node reports a value
 that is not true --- through a bug, a compromised agent, or on purpose --- the
 switch has no way to tell. An overloaded node that reports low load keeps
-receiving traffic and drags down the requests sent to it; a healthy node that
+receiving traffic and slows down every request sent to it; a healthy node that
 reports high load sheds its share onto everyone else. The control message that
 carries the eligible pool to the switch is also unauthenticated, so a node can
 bypass the controller altogether.
 
-This paper asks two questions. \emph{Can these lies be stopped on a real
+This report asks two questions. \emph{Can these lies be stopped on a real
 system?} And \emph{can a lying node be recognised from what it does rather than
-from what it says?} We make four contributions:
+from what it says?} Its contributions are:
 \begin{itemize}
-\item \textbf{A load-aware controller for P4Kube (Sec.~IV).} Our own Python
-controller owns the whole loop --- read true load, (inject the attack), defend,
-decide, push --- and drives the switch's own registers, so every attack and
-defense runs end to end on the real data plane.
-\item \textbf{Five attacks and five layered defenses (Sec.~V).} Each defense
-answers a different question about a node, so the layers cover each other's
-blind spots.
-\item \textbf{Live evaluation (Sec.~VII).} 39 runs on a ten-worker FABRIC
-cluster~\cite{fabric}, three repeats per condition, including a Watchdog-only
-condition that trusts no report.
-\item \textbf{An ML detection study (Sec.~VIII).} 78 further runs with randomly
-chosen liars, varied lie strength, load and number of colluders, comparing
-detection from observed behaviour, from self-reports, and from both.
+\item \textbf{A load-aware controller for P4Kube} (Sections~\ref{sec:design}
+and~\ref{sec:impl}). Our own Python controller owns the whole loop --- read
+true load, (inject the attack), defend, decide, push --- and drives the switch's
+own registers, so every attack and defense runs end to end on the real data
+plane.
+\item \textbf{Five attacks and five layered defenses} (Section~\ref{sec:design}).
+Each defense answers a different question about a node, so the layers cover each
+other's blind spots.
+\item \textbf{Live evaluation} (Section~\ref{sec:runa}). 39 runs on a ten-worker
+FABRIC cluster~\cite{fabric}, three repeats per condition, including a
+Watchdog-only condition that trusts no report.
+\item \textbf{An ML detection study} (Section~\ref{sec:runb}). 78 further runs
+with randomly chosen liars, comparing detection from observed behaviour, from
+self-reports, and from both.
+\item \textbf{A comparison study} (Section~\ref{sec:compare}) of this work against
+the load balancers surveyed in Milestone~2 and against published trust and
+outlier-detection mechanisms.
 \end{itemize}
-Along the way we found four measurement pitfalls in a Kubernetes testbed that
-each, on their own, make an overloaded node look healthy (Sec.~VI). We report them
-because they change the conclusion: an earlier version of this study, which fell
-into some of them, concluded that overload could not be seen from behaviour at
-all.
+Section~\ref{sec:lifecycle} describes how the idea grew out of Milestone~2 and
+how a first version in Milestone~3 shaped the final design.
 
-\section{Related work}
-\textbf{In-network and load-aware balancing.} Maglev~\cite{maglev} is a
-scale-out software load balancer built on consistent hashing;
-SilkRoad~\cite{silkroad} moves stateful layer-4 balancing into switching ASICs;
-Beamer~\cite{beamer} keeps connections consistent through server churn. These
-systems distribute traffic without reacting to per-server load. HULA~\cite{hula}
-steers traffic from path utilization measured in the data plane, and the
-stateless load-aware P4 balancers of Pit-Claudel \emph{et al.}~\cite{pitclaudel}
-and Charon~\cite{charon} fold per-server load into the switch's choice.
-P4Kube~\cite{grigoryan2025p4kube} brings an in-network balancer to Kubernetes.
-All of them take the load or liveness signal at face value; the trust question
-is what we add.
-
-\textbf{Reputation and outlier detection.} Removing a component because of its
-past or observed behaviour is well established. EigenTrust~\cite{eigentrust}
-gives each peer in a P2P network a global trust value from its history of
-uploads, so malicious peers can be isolated. In service meshes, Envoy's outlier
-detection~\cite{envoy} ejects hosts that fail more than their peers and ejects
-repeat offenders for longer; it judges what it observes rather than what a host
-claims, which is the idea behind our Watchdog. In SDN, Mughal~\cite{mughal}
-isolates rogue controllers by comparing the flow rules they should have
-installed with those actually installed --- close to our CrossCheck, which
-compares a node's claim with the truth. In federated learning, reputation is
-used to down-weight suspicious clients, and recent work favours soft exclusion
-over outright removal~\cite{flare}. We apply these ideas to the load signal of an
-in-network balancer and show where they help and where they backfire.
-
+% =====================================================================
 \section{Background: load-aware P4Kube}
+\label{sec:background}
 For a virtual IP, the P4Kube switch program selects a back-end by hashing the
 connection over the first $k$ entries of a register array of node addresses,
 where $k$ is held in a \texttt{replica\_count} register and the service port in
 \texttt{node\_port}. Dropping a node therefore means rewriting the address array
 without it and lowering $k$. A load-aware controller reads each node's CPU and
-memory and keeps a node in the pool only if both are at or below $90\%$.
+memory and keeps a node in the pool only if both are at or below $90\%$. In
+P4Kube this controller is a Go plugin for \texttt{kubectl}; our controller
+(Section~\ref{sec:design}) reimplements the same rule.
 
-\section{Our controller}
+% =====================================================================
+\section{Project life cycle: from Milestone 2 to the proposal}
+\label{sec:lifecycle}
+
+\subsection{Starting point: the Milestone 2 benchmarking tool}
+In Milestone~2 we compared P4Kube with two widely used Kubernetes load-balancing
+tools, MetalLB~\cite{metallb} and Cilium~\cite{cilium}, on FABRIC. To make the
+comparison fair we built \textbf{lbbench}, a benchmarking harness that does not
+only measure throughput and latency but records \emph{where} requests go: it
+counts the requests each node served and computes fairness metrics (Jain's
+index, max/mean imbalance) across a matrix of scenarios. lbbench was our original
+contribution to the tool in Milestone~2.
+
+\subsection{The intuitive idea}
+Measuring per-node traffic made one property of load-aware P4Kube very visible:
+the switch moves traffic away from a node purely because of the load that node
+\emph{reports}. Nothing checks the report. The intuitive idea carried into
+Milestone~3 was therefore: \emph{if per-node accounting can show where traffic
+goes, it can also show what happens when a node lies --- and help catch it.}
+
+\subsection{Proposal}
+The Milestone~3 proposal had three parts: (1)~show that the load signal can be
+manipulated by a node to keep traffic while overloaded or to shed traffic onto
+others; (2)~add a defense that checks the report against an independent source;
+and (3)~build a labeled dataset of attacks so that detection can be learned.
+
+\subsection{First implementation and what it taught us}
+The first version injected the attacks inside P4Kube's own Go controller plugin,
+used P4Kube's default light \texttt{nginx} back-end, and defended with a single
+cross-check against the true CPU read from the cluster's metrics service. It
+showed that the attacks work and that the cross-check stops under-reporting. But
+its detection study concluded that an overloaded node could \emph{not} be
+recognised from behaviour alone (F1 $0.06$).
+
+Rebuilding the experiment showed why. The light back-end answered in about a
+millisecond even at $100\%$ CPU, so overload never appeared in latency; and, as
+Section~\ref{sec:pitfalls} explains, the way nodes were probed and stressed hid
+overload as well. Injecting attacks inside the original plugin also made it hard
+to control and log every step. These lessons led to the redesign below: our own
+controller, a CPU-bound back-end, and five layered defenses.
+
+% =====================================================================
+\section{Design}
+\label{sec:design}
+
+\subsection{Controller loop}
 Our controller replaces P4Kube's Go plugin. Each cycle it (1)~reads each worker's
 true CPU and memory from the Kubernetes metrics service; (2)~applies the attack,
 if any, to the value that is forwarded (the \emph{reported} load); (3)~runs the
 enabled defenses; (4)~decides the eligible pool; and (5)~writes the pool into the
-switch's registers through the bmv2 Thrift CLI. Because the controller owns every
-step, the same code runs the honest system, each attack, and each defense, and it
-logs the true load, the reported load and the pool for every cycle.
+switch. Because the controller owns every step, the same code runs the honest
+system, each attack and each defense, and it logs the true load, the reported
+load and the pool for every cycle.
 
-The back-end is a CPU-bound web server (SHA-256 rounds per request, about
-$140$\,ms per request on an idle node), deployed one pod per worker. It replies
-with the name of the node that served it, so a load generator on the client can
-attribute every request to a node.
-
-\section{Attacks and defenses}
 \subsection{Threat model and attacks}
 One or more workers are faulty or adversarial. An adversary controls the load
 value forwarded for its own node and, because the control channel is
 unauthenticated, can try to send the switch its own pool. It cannot change other
-nodes' true load or the switch program. We implement each attack as a
-reproducible fault inside our controller.
+nodes' true load or the switch program.
 \begin{itemize}
 \item \textbf{Under-report:} an overloaded node claims a fraction of its true CPU,
 so it stays in the pool.
@@ -162,8 +181,8 @@ metrics service is honest.
 
 \textbf{Watchdog} trusts no report. It probes each node's own back-end directly
 and flags a node whose latency is more than twice the median node's, or whose
-success rate is below $0.8$. The test is relative, as in Envoy~\cite{envoy}, so
-it needs no hand-tuned latency cutoff.
+success rate is below $0.8$. The test is relative, as in Envoy's outlier
+detection~\cite{envoy}, so it needs no hand-tuned latency cutoff.
 
 \textbf{Reputation} keeps a trust score per node that drops when the report
 hides load (reported below true) and recovers slowly when it is honest; a node
@@ -176,31 +195,86 @@ on their true load instead.
 
 \textbf{CounterCheck} measures the traffic share each node actually receives and
 its Shannon entropy, flagging over-concentration such as a forged boost. It is
-computed from switch-side counts, so a node cannot fake it.
+computed from the requests each node actually served, so a node cannot fake it.
 
 \textbf{ControlAuth} attaches an HMAC to control messages; a node without the
 controller's key cannot produce a valid one, so a forged pool is rejected.
 
-\section{Testbed and measurement pitfalls}
-The slice has a bmv2 P4 switch, a Kubernetes master, ten workers and a client on
-FABRIC~\cite{fabric}; all client traffic and all worker--master traffic pass
-through the switch. Four pitfalls each hid overload or mixed up nodes; we list
-them because each is easy to fall into.
+% =====================================================================
+\section{Implementation}
+\label{sec:impl}
+All code and data are public at
+\url{https://github.com/swethayatham9393/p4kube-trust-m3}.
+
+\textbf{Controller} (\texttt{controller.py}). Reads true load with
+\texttt{kubectl top}, applies the attack, runs the defenses and writes the pool
+into the switch's \texttt{ip\_addresses}, \texttt{replica\_count} and
+\texttt{node\_port} registers through the bmv2 Thrift command-line interface.
+
+\textbf{Back-end} (\texttt{heavy\_server.py}, \texttt{heavy\_backend.yaml}). A
+CPU-bound web server (SHA-256 rounds per request, about $140$\,ms per request on
+an idle node), one pod per worker, exposed as a NodePort. It replies with the
+name of the node that served it.
+
+\textbf{Load and measurement} (\texttt{loadgen.py}, \texttt{collector.py}). The
+load generator on the client sends requests to the virtual IP and attributes each
+response to a node; the collector records one row per node per run: true and
+reported CPU and memory, requests served, traffic share, probe success and probe
+latency.
+
+\textbf{Overload} (\texttt{burn.py}). Creates real overload inside a node's own
+back-end pod (Section~\ref{sec:pitfalls}).
+
+\textbf{Analysis} (\texttt{ml\_detect.py}). Trains and evaluates four classifiers
+on the dataset.
+
+\textbf{Testbed.} A bmv2 P4 switch, a Kubernetes master, ten workers and a client
+on FABRIC~\cite{fabric}; all client traffic and all worker--master traffic pass
+through the switch. P4Kube's own rule installer failed on our slice because of a
+library version mismatch, so we install its twelve forwarding rules through the
+same Thrift interface.
+
+% =====================================================================
+\section{Testing}
+\label{sec:testing}
+
+\subsection{Test plan}
+Testing proceeded in stages, each a gate for the next:
+\begin{enumerate}
+\item \textbf{Offline tests.} Every attack and defense was first run against a
+simulated cluster to confirm the decision logic (attack lands with defenses off,
+recovers with them on).
+\item \textbf{Health gate.} Each session checks that all eleven Kubernetes nodes
+are ready, that the switch process runs, and that the client reaches a worker
+through the switch with $0\%$ packet loss.
+\item \textbf{Controller check.} One honest cycle of our controller, then $400$
+requests to the virtual IP: all $400$ succeeded and were spread across all ten
+workers.
+\item \textbf{Removal check.} With node9 removed from the pool by our controller,
+node9 served $0$ of $300$ requests.
+\item \textbf{Probe check.} An overloaded node must answer the Watchdog's probe
+measurably slower than a healthy one: $521$ vs $137$\,ms ($\times3.8$).
+\item \textbf{Run A} (defenses, Section~\ref{sec:runa}) and \textbf{Run B}
+(dataset for detection, Section~\ref{sec:runb}).
+\end{enumerate}
+
+\subsection{Measurement pitfalls found during testing}
+\label{sec:pitfalls}
+Four pitfalls each hid overload or mixed up nodes; each is easy to fall into.
 
 \textbf{(1) Service routing answers from other nodes.} By default Kubernetes
 forwards a request arriving at one node's service port to a pod on \emph{any}
 node, so a node removed at the switch keeps serving. We set
-\texttt{externalTrafficPolicy: Local}~\cite{k8s}: removing a node then cut its
-traffic to $0$ of $300$ requests. That setting does not apply to traffic that
-starts on the node itself: a node probing its own service port was answered by
-five \emph{other} nodes and never by itself. Probes must target the node's own
-pod address.
+\texttt{externalTrafficPolicy: Local}~\cite{k8s}, after which removal cut traffic
+to $0$. That setting does not apply to traffic that starts on the node itself: a
+node probing its own service port was answered by five \emph{other} nodes and
+never by itself. Probes must target the node's own pod address.
 
 \textbf{(2) Stress outside Kubernetes does not overload the service.} CPU stress
 started over SSH runs outside Kubernetes, and Linux favours the pods: the node
-read $100\%$ CPU, yet its service was no slower (slowdown $\times1.0$). We create
-overload inside the service's own pod instead (three busy workers per CPU), which
-made the overloaded service $\times3.8$ slower ($521$ vs $137$\,ms).
+read $100\%$ CPU, yet its service was no slower ($\times1.0$). We create overload
+inside the service's own pod instead (three busy workers per CPU), which made the
+overloaded service $\times3.8$ slower.
 
 \textbf{(3) Probe one request at a time.} With six requests in flight even a
 healthy server queues ($776$\,ms) and the healthy/overloaded gap shrinks to
@@ -210,13 +284,14 @@ $\times1.9$; sequential probing gives $\times3.8$.
 stressed node read $75\%$ and an idle node still read $100\%$, mislabelling
 runs. Each run now waits until the reading actually crosses the threshold.
 
-\section{Defense results}
+% =====================================================================
+\section{Results: defenses}
+\label{sec:runa}
 \textbf{Setup.} Run A covers a baseline and the five attacks, each with defenses
 off and with all five defenses on, plus a Watchdog-only condition for the two
 overload attacks: 13 conditions, three repeats, 39 runs. Each run sends 1{,}500
-requests at concurrency 150 through the virtual IP and records, per node, true
-and reported load, requests served and a direct probe. The adversary is node9
-(and node3 for collusion), overloaded at $100\%$ where the attack requires it.
+requests at concurrency 150 through the virtual IP. The adversary is node9 (and
+node3 for collusion), overloaded at $100\%$ where the attack requires it.
 
 \begin{figure}[t]
 \centering
@@ -255,8 +330,8 @@ Forged erase & off & $0$ & $1440$ \\
 \end{table}
 
 \textbf{Every attack lands, and the defense recovers every time.}
-Fig.~\ref{fig:defense} and Table~\ref{tab:runA} summarise the runs. With defenses
-off, all five attacks succeed in all 15 runs: an overloaded node that
+Figure~\ref{fig:defense} and Table~\ref{tab:runA} summarise the runs. With
+defenses off, all five attacks succeed in all 15 runs: an overloaded node that
 under-reports keeps $91$ requests on average, and under collusion the two
 overloaded nodes keep $96$ each, pulling successful requests down to $1375$.
 Healthy nodes that over-report, lie about memory or are erased by a forged packet
@@ -273,7 +348,7 @@ assumption, an honest metrics service; the Watchdog does not.
 \textbf{Why the layers matter.} In one collusion run, an overloaded colluder's
 true CPU read $89\%$, just under CrossCheck's $90\%$ threshold, so CrossCheck
 alone would have kept it. The Watchdog removed it: its probe latency was
-$499$\,ms. Fig.~\ref{fig:probe} shows why the Watchdog is reliable on this
+$499$\,ms. Figure~\ref{fig:probe} shows why the Watchdog is reliable on this
 back-end: across all 390 node rows, healthy nodes answered in $135$--$175$\,ms and
 overloaded ones in $479$--$533$\,ms, with no overlap.
 
@@ -285,7 +360,37 @@ overlap, so a relative test (``more than $2\times$ the median'') separates them.
 \label{fig:probe}
 \end{figure}
 
-\section{Detecting liars from behaviour}
+\begin{table*}[t]
+\centering
+\caption{Comparison with related systems. LB = load balancer; ``Checks reports''
+= verifies a node's own claim against another source; ``Observes behaviour'' =
+judges nodes by measured service; ``Auth.\ control'' = authenticated control
+channel to the data plane; ``Live eval.'' = evaluated on real hardware or a
+testbed; ``Attack study'' = evaluates deliberate misbehaviour. \checkmark{} = yes,
+$\circ$ = partly, -- = no.}
+\label{tab:compare}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+System & In-network & Load-aware & Checks reports & Observes behaviour & Auth.\ control & Live eval. & Attack study \\
+\midrule
+MetalLB~\cite{metallb} & -- & -- & -- & -- & -- & \checkmark & -- \\
+Cilium~\cite{cilium} & -- & -- & -- & -- & -- & \checkmark & -- \\
+Maglev / SilkRoad / Beamer & $\circ$ & -- & -- & -- & -- & \checkmark & -- \\
+HULA~\cite{hula} & \checkmark & \checkmark & -- & -- & -- & \checkmark & -- \\
+Pit-Claudel / Charon & \checkmark & \checkmark & -- & -- & -- & \checkmark & -- \\
+P4Kube~\cite{grigoryan2025p4kube} & \checkmark & \checkmark & -- & -- & -- & \checkmark & -- \\
+Envoy outlier det.~\cite{envoy} & -- & -- & -- & \checkmark & -- & \checkmark & -- \\
+EigenTrust~\cite{eigentrust} & -- & -- & -- & \checkmark & -- & -- & \checkmark \\
+Mughal (SDN)~\cite{mughal} & -- & -- & \checkmark & -- & -- & -- & \checkmark \\
+\midrule
+\textbf{This work} & \checkmark & \checkmark & \checkmark & \checkmark & $\circ$ & \checkmark & \checkmark \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+% =====================================================================
+\section{Results: detecting liars from behaviour}
+\label{sec:runb}
 \textbf{Dataset.} Run B uses no defenses, so the model sees raw attacks. It
 varies the attack, the lie strength (claiming $10$, $30$ or $50\%$ of true load),
 the stress ($60\%$: busy but not overloaded; $100\%$: overloaded), the number of
@@ -298,8 +403,8 @@ it is lying about its load (the four telemetry attacks plus honest runs). We
 compare three feature sets: \emph{observed} --- traffic share, probe success,
 probe latency and latency relative to the run's median node; \emph{reported} ---
 the node's claimed CPU and memory; and \emph{both}. Four models are evaluated
-with five-fold cross-validation grouped by run, so no run appears in both training
-and test data.
+with five-fold cross-validation grouped by run, so no run appears in both
+training and test data.
 
 \begin{figure}[t]
 \centering
@@ -330,12 +435,12 @@ Memory lie & -- & $100\%$ & $92\%$ & $100\%$ \\
 
 \textbf{Behaviour beats self-reports.} With observed features alone the best
 model reaches F1 $0.95$, against $0.61$--$0.89$ from reports alone
-(Fig.~\ref{fig:ml}). Reports are weakest exactly where it matters
+(Figure~\ref{fig:ml}). Reports are weakest exactly where it matters
 (Table~\ref{tab:recall}): a node that under-reports claims an ordinary-looking
-value, so only $50$--$67\%$ of under-reporters are caught from reports.
-Behaviour catches every overloaded under-reporter. The hard case is a node that
-lies but is only busy ($60\%$): its latency is $1.2\times$ the median, against
-$3.6\times$ when overloaded, and $83\%$ are caught.
+value, so only $50$--$67\%$ of under-reporters are caught from reports. Behaviour
+catches every overloaded under-reporter. The hard case is a node that lies but is
+only busy ($60\%$): its latency is $1.2\times$ the median, against $3.6\times$ when
+overloaded, and $83\%$ are caught.
 
 \textbf{Together is best.} Combining both reaches F1 $0.99$ with one false alarm
 among 582 honest nodes: the mismatch between what a node says and what it does is
@@ -350,7 +455,61 @@ F1 from observed features falls to $0.66$--$0.70$: in a forged boost the nine
 bystanders also receive no traffic, so ``no traffic'' alone cannot say why a node
 was dropped. Adding the reports restores F1 $0.89$--$0.93$.
 
+\textbf{Compared with the first version.} The first Milestone~3 study found an
+observed-only F1 of $0.06$. With a back-end whose overload shows up in latency,
+probes that reach the right node, and overload created inside the service, the
+same question now gives $0.95$.
+
+% =====================================================================
+\section{Comparison with related work}
+\label{sec:compare}
+
+\subsection{Load balancers}
+\textbf{Surveyed in Milestone~2.} MetalLB~\cite{metallb} gives bare-metal
+Kubernetes clusters an external load-balancer address, announced over layer~2 or
+BGP; it chooses which node receives traffic but does not look at node load.
+Cilium~\cite{cilium} replaces Kubernetes' service routing with eBPF programs in
+the host kernel and can select back-ends with Maglev consistent hashing; it too
+balances without a per-node load signal.
+
+\textbf{Research systems.} Maglev~\cite{maglev}, SilkRoad~\cite{silkroad} and
+Beamer~\cite{beamer} balance traffic at scale --- in software, in switching ASICs,
+and through server churn respectively --- without reacting to per-server load.
+HULA~\cite{hula} steers traffic from path utilization measured in the data
+plane, and the stateless load-aware P4 balancers of Pit-Claudel
+\emph{et al.}~\cite{pitclaudel} and Charon~\cite{charon} fold per-server load into
+the switch's choice. P4Kube~\cite{grigoryan2025p4kube} brings an in-network,
+load-aware balancer to Kubernetes. Every system that uses a load signal takes it at face
+value.
+
+\subsection{Trust and outlier detection}
+EigenTrust~\cite{eigentrust} gives each peer in a P2P network a global trust value
+from its history, so malicious peers can be isolated. Envoy's outlier
+detection~\cite{envoy} ejects hosts that fail more than their peers, and ejects
+repeat offenders for longer; it judges what it observes rather than what a host
+claims, which is the idea behind our Watchdog. In SDN, Mughal~\cite{mughal}
+isolates rogue controllers by comparing the flow rules they should have installed
+with those actually installed --- close to our CrossCheck. In federated learning,
+FLARE~\cite{flare} uses multi-dimensional reputation and soft exclusion of
+suspicious clients rather than outright removal.
+
+\subsection{Side-by-side comparison}
+Table~\ref{tab:compare} compares this work with the systems above on six
+questions. Our contribution is not a new detection primitive --- each defense
+builds on an existing idea --- but the first combination of them for the load
+signal of an in-network balancer, evaluated end to end on a live testbed.
+
+
+
+Two entries for this work deserve a qualification. Authenticated control is
+marked ``partly'' because ControlAuth is evaluated inside our controller rather
+than on real control packets (Section~\ref{sec:limits}). And ``in-network'' refers
+to where balancing happens: our defenses themselves run in the controller, not
+yet in the switch.
+
+% =====================================================================
 \section{Discussion and limitations}
+\label{sec:limits}
 \textbf{Attacks are injected in our controller.} The lies are applied to the
 value our controller forwards, not sent by a compromised node agent. This keeps
 every run repeatable but does not exercise a real agent.
@@ -370,27 +529,34 @@ shows up as latency.
 and the adversary lies the same way in every cycle; an adversary that lies only
 some of the time (an on-off attack) is the natural test for Reputation.
 
+% =====================================================================
 \section{Future work}
-We plan to (1) replace the injected lies with a real malicious node agent;
-(2) test adaptive adversaries --- on-off lying and lies that stay just under the
-threshold; (3) measure time to detect, time to recover and probe overhead;
-(4) compare against a baseline such as Envoy's outlier detection; and (5) move
-the CounterCheck skew detector into the P4 data plane, so the switch itself
-detects concentration at line rate.
+We plan to (1)~replace the injected lies with a real malicious node agent;
+(2)~test adaptive adversaries --- on-off lying and lies that stay just under the
+threshold; (3)~measure time to detect, time to recover and probe overhead;
+(4)~compare directly against a baseline such as Envoy's outlier detection; and
+(5)~move the CounterCheck skew detector into the P4 data plane, so the switch
+itself detects concentration at line rate.
 
+% =====================================================================
 \section{Conclusion}
-Making P4Kube load-aware makes it depend on what nodes say about themselves. We
-built a controller that drives the switch directly and showed on a live cluster
-that five lies about load or control all succeed, and that five layered defenses
-undo all of them. Watching what a node does was enough to catch every overloaded
-liar, and in a learned detector behaviour beat self-reports (F1 $0.95$ vs
-$0.89$), with both together reaching $0.99$. Getting there required avoiding four
-measurement pitfalls that, in a Kubernetes testbed, make overload invisible.
+P4Kube's load-aware mode depends on what nodes say about themselves.
+Starting from the per-node measurements of our Milestone~2 tool, we proposed,
+designed, implemented and tested a controller that drives the switch directly,
+and showed on a live cluster that five lies about load or control all succeed and
+that five layered defenses undo all of them. Watching what a node does was enough
+to catch every overloaded liar, and in a learned detector behaviour beat
+self-reports (F1 $0.95$ vs $0.89$), with both together reaching $0.99$. Getting
+there required avoiding four measurement pitfalls that, in a Kubernetes testbed,
+make overload invisible.
+
+\section*{Code and Data}
+Code, notebook, datasets and results:
+\url{https://github.com/swethayatham9393/p4kube-trust-m3}.
 
 \section*{Acknowledgment}
 This work builds on P4Kube by G.~Grigoryan, K.~Penkowski and M.~Kwon, and uses
-the FABRIC testbed. Code and data:
-\url{https://github.com/swethayatham9393/p4kube-trust-m3}.
+the FABRIC testbed.
 
 \begin{thebibliography}{99}
 \bibitem{grigoryan2025p4kube}
@@ -399,9 +565,17 @@ Kubernetes,'' in \emph{2025 IEEE 22nd Consumer Communications \& Networking
 Conference (CCNC)}, 2025, pp.\ 1--6.
 
 \bibitem{fabric}
-I.~Baldin \emph{et al.}, ``FABRIC: A National-Scale Programmable Experimental Network
-Infrastructure,'' \emph{IEEE Internet Computing}, vol.~23, no.~6, pp.\ 38--47,
-2019.
+I.~Baldin \emph{et al.}, ``FABRIC: A National-Scale Programmable Experimental
+Network Infrastructure,'' \emph{IEEE Internet Computing}, vol.~23, no.~6,
+pp.\ 38--47, 2019.
+
+\bibitem{metallb}
+MetalLB Project, ``MetalLB: bare metal load-balancer for Kubernetes.'' [Online].
+Available: \url{https://metallb.io/}
+
+\bibitem{cilium}
+Cilium Project, ``Cilium: eBPF-based networking, observability, and security.''
+[Online]. Available: \url{https://cilium.io/}
 
 \bibitem{maglev}
 D.~E. Eisenbud \emph{et al.}, ``Maglev: A Fast and Reliable Software Network Load
