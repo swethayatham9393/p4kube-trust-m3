@@ -43,9 +43,8 @@ which would let us (a) demo the forged-packet attack natively and (b) evaluate a
 signed/authenticated control channel as the defense.
 
 ## Novelty framing (confirmed by the base paper)
-The original P4Kube is **not load-aware** — it balances by replica count and node
-IPs, with **no measured load signal**, and lists load-aware balancing as **future
-work**. So the misreporting threat only exists in the load-aware extension this
-project implements. Contribution story: *P4Kube proposed in-network LB and left
-load-awareness as future work; we implement it, show it introduces a trust
-vulnerability, and defend it.*
+P4Kube is load-aware: its controller reads each node's CPU and memory and
+removes a node above 90% from rotation. That decision trusts the load each node
+reports. Contribution story: *we reimplement P4Kube's load-aware loop in our own
+controller, show that trusting the reported load creates a vulnerability, and
+defend it.*
