@@ -42,7 +42,7 @@ controller could push via the real control packet instead of register writes,
 which would let us (a) demo the forged-packet attack natively and (b) evaluate a
 signed/authenticated control channel as the defense.
 
-## Novelty framing (confirmed by the base paper)
+## Novelty framing
 P4Kube is load-aware: its controller reads each node's CPU and memory and
 removes a node above 90% from rotation. That decision trusts the load each node
 reports. Contribution story: *we reimplement P4Kube's load-aware loop in our own
