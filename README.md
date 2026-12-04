@@ -4,7 +4,7 @@
 
 A load-aware controller for the P4Kube in-network load balancer (bmv2 P4 switch + Kubernetes on the FABRIC testbed), together with five attacks on its load telemetry and control channel, five defenses, and an ML detection study.
 
-P4Kube left load-aware balancing as future work. This project implements it, shows that it introduces a trust problem (nodes can lie about their load), and defends against it.
+P4Kube balances load-aware: its controller reads each node's CPU and memory and removes a node above 90% from rotation. This project reimplements that load-aware loop in its own controller, shows that it introduces a trust problem (nodes can lie about their load), and defends against it..
 
 > This work **reproduces and extends** P4Kube. It does not replace or re-release it; the original in-network load balancer is the work of its authors (see **Credit & upstream** below). The earlier Milestone 3 version of this study (attacks injected inside P4Kube's Go plugin, light nginx backend) is kept in this repository's commit history (commit `b0cb519`).
 
